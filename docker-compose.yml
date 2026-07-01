@@ -1,0 +1,171 @@
+version: "3.8"
+
+services:
+  # P1 Router Service
+  p1-router:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: p1-router
+    ports:
+      - "8000:8000"
+      - "9090:9090"  # Metrics
+    environment:
+      - APP_NAME=p1-router
+      - APP_VERSION=1.0.0
+      - PERSONA_ID=p1
+      - ENVIRONMENT=development
+      - HOST=0.0.0.0
+      - PORT=8000
+      - WORKERS=1
+      - RELOAD=false
+      - CORS_ORIGINS=*
+      - JWT_ALGORITHM=RS256
+      - REQUIRE_AUTH=false
+      - CLASSIFIER_MODEL=naive_bayes
+      - CONFIDENCE_THRESHOLD=0.75
+      - FALLBACK_PERSONA=g1
+      - MAX_REQUEST_SIZE=1048576
+      - RATE_LIMIT_REQUESTS=1000
+      - REDIS_URL=redis://redis:6379/0
+      - POSTGRES_URL=postgresql://postgres:postgres@postgres:5432/gai_observe
+      - TIMESCALE_URL=postgresql://postgres:postgres@timescaledb:5433/gai_observe
+      - LOG_LEVEL=INFO
+      - LOG_FORMAT=json
+      - METRICS_PORT=9090
+      - TRACING_ENABLED=false
+      - SLO_LATENCY_MS=100
+      - SLO_AVAILABILITY=99.99
+    depends_on:
+      - redis
+      - postgres
+      - timescaledb
+    volumes:
+      - ./src:/app/src:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+  # Redis — Short-Term Memory
+  redis:
+    image: redis:7-alpine
+    container_name: gai-observe-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+  # PostgreSQL — Long-Term Memory
+  postgres:
+    image: postgres:15-alpine
+    container_name: gai-observe-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=gai_observe
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+  # TimescaleDB — Episodic Memory
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    container_name: gai-observe-timescaledb
+    ports:
+      - "5433:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=gai_observe
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+  # Prometheus — Metrics Collection
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: gai-observe-prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+  # Grafana — Metrics Visualization
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: gai-observe-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+  # Jaeger — Distributed Tracing
+  jaeger:
+    image: jaegertracing/all-in-one:1.50
+    container_name: gai-observe-jaeger
+    ports:
+      - "16686:16686"
+      - "14268:14268"
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    restart: unless-stopped
+    networks:
+      - gai-observe
+
+volumes:
+  redis_data:
+  postgres_data:
+  timescaledb_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  gai-observe:
+    driver: bridge
